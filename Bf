@@ -1,0 +1,1240 @@
+-- =====================================================================
+-- NB HUB v3.1  (Delta / มือถือ / PC)
+-- ESP • Aim Lock + Skill Snap • Hitbox Expander • Whitelist
+-- =====================================================================
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local LP = Players.LocalPlayer
+local Mouse = LP:GetMouse()
+local env = (getgenv and getgenv()) or _G
+if env.__MENU_CLEAN then pcall(env.__MENU_CLEAN) end
+
+local conns = {}
+local function bind(c) table.insert(conns, c) return c end
+
+local function getParent()
+	local ok, h = pcall(function() return gethui and gethui() end)
+	if ok and h then return h end
+	local ok2 = pcall(function() return game:GetService("CoreGui"):GetChildren() end)
+	if ok2 then return game:GetService("CoreGui") end
+	return LP:WaitForChild("PlayerGui")
+end
+local PARENT = getParent()
+
+local S = {
+	-- ESP
+	esp = false, espBox = true, espHealth = true, espName = true, espDist = true,
+	-- AIM
+	aim = false,
+	smooth = 0.25,     -- 0.05 = นุ่มมาก, 1 = ล็อคทันที
+	fov = 200,         -- พิกเซล
+	range = 1500,      -- studs
+	predict = 0.10,    -- วินาที (เล็งดักหน้า)
+	teamCheck = false, -- เกมนี้โจรตีโจรได้ จึงปิดไว้เป็นค่าเริ่มต้น
+	wallCheck = false,
+	head = false,
+	part = "HumanoidRootPart",
+	skillSnap = true,
+	always = UIS.TouchEnabled and not UIS.KeyboardEnabled,
+	showFov = true,
+	-- HITBOX
+	hitbox = false, hbSize = 10, hbTrans = 0.6,
+	-- FRIENDS
+	autoFriend = false,
+	-- PLAYER
+	speed = false, speedAmt = 40,
+}
+local HB_MAX = 30
+
+local WL = {}
+local friendCache = {}
+local function isWL(plr)
+	return (WL[plr.UserId] or (S.autoFriend and friendCache[plr.UserId])) and true or false
+end
+local function checkFriend(plr)
+	task.spawn(function()
+		local ok, r = pcall(function() return LP:IsFriendsWith(plr.UserId) end)
+		if ok and r then friendCache[plr.UserId] = true end
+	end)
+end
+
+local SKILL_KEYS = {}
+for _, k in ipairs({"Z", "X", "C", "V", "F", "E", "R", "Q", "One", "Two", "Three", "Four"}) do
+	SKILL_KEYS[Enum.KeyCode[k]] = true
+end
+
+-- ---------- ตัวช่วยตัวละคร ----------
+local function getChar(plr)
+	local ch = plr and plr.Character
+	if not ch or not ch.Parent then return end
+	local hum = ch:FindFirstChildOfClass("Humanoid")
+	local hrp = ch:FindFirstChild("HumanoidRootPart")
+	if not hum or not hrp or hum.Health <= 0 then return end
+	return ch, hum, hrp
+end
+
+local function isEnemy(plr)
+	if plr == LP then return false end
+	if isWL(plr) then return false end
+	if S.teamCheck and plr.Team ~= nil and plr.Team == LP.Team then return false end
+	return true
+end
+
+local folder = Instance.new("Folder")
+folder.Name = "NB_Folder"
+folder.Parent = PARENT
+
+-- =====================================================================
+-- HITBOX
+-- เกมนับโดนเฉพาะ: แขน/ขา/UpperTorso/LowerTorso/Head/ModelHitbox
+-- ขยาย UpperTorso (หรือ ModelHitbox ตอนแปลงร่าง) + ปิดชนทุกเฟรม (กันตัวติด/เด้ง)
+-- =====================================================================
+local hbOrig, hbHL = {}, {}  -- [plr] = {part=, ...}
+
+local function hbFindPart(ch)
+	local mh = ch:FindFirstChild("ModelHitbox", true)
+	if mh and mh:IsA("BasePart") then return mh end
+	for _, n in ipairs({"UpperTorso", "Torso"}) do
+		local p = ch:FindFirstChild(n)
+		if p and p:IsA("BasePart") then return p end
+	end
+end
+
+local function hbRestore(plr)
+	local o = hbOrig[plr]
+	if o and o.part and o.part.Parent then
+		pcall(function()
+			o.part.Size = o.Size
+			o.part.Transparency = o.Transparency
+			o.part.Color = o.Color
+			o.part.Material = o.Material
+			o.part.CanCollide = o.CanCollide
+			o.part.Massless = o.Massless
+		end)
+	end
+	hbOrig[plr] = nil
+	local hl = hbHL[plr]
+	if hl then pcall(function() hl:Destroy() end) hbHL[plr] = nil end
+end
+
+local function hbApply(plr, ch)
+	local part = hbFindPart(ch)
+	if not part then return end
+	local o = hbOrig[plr]
+	if o and o.part ~= part then hbRestore(plr) o = nil end
+	if not o then
+		hbOrig[plr] = {part = part, Size = part.Size, Transparency = part.Transparency, Color = part.Color,
+			Material = part.Material, CanCollide = part.CanCollide, Massless = part.Massless}
+	end
+	local s = math.clamp(S.hbSize, 2, HB_MAX)
+	local want = Vector3.new(s, s, s)
+	if part.Size ~= want then part.Size = want end
+	-- Humanoid บังคับ CanCollide กลับทุกเฟรม -> ต้องตั้งใน Stepped ทุกเฟรม
+	part.CanCollide = false
+	part.CanQuery = true
+	part.Massless = true
+	if part.Transparency ~= S.hbTrans then part.Transparency = S.hbTrans end
+	part.Color = Color3.fromRGB(255, 25, 60)
+	part.Material = Enum.Material.Neon
+
+	local hl = hbHL[plr]
+	if not hl or not hl.Parent then
+		hl = Instance.new("Highlight")
+		hl.FillColor = Color3.fromRGB(255, 0, 45)
+		hl.OutlineColor = Color3.fromRGB(255, 140, 170)
+		hl.FillTransparency = 0.3
+		hl.OutlineTransparency = 0
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Parent = folder
+		hbHL[plr] = hl
+	end
+	if hl.Adornee ~= ch then hl.Adornee = ch end
+end
+
+bind(RunService.Stepped:Connect(function()
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LP then
+			local ch = getChar(plr)
+			if S.hitbox and ch and isEnemy(plr) then
+				local ok = pcall(hbApply, plr, ch)
+				if not ok then hbRestore(plr) end
+			elseif hbOrig[plr] or hbHL[plr] then
+				hbRestore(plr)
+			end
+		end
+	end
+	-- ล้างของผู้เล่นที่ออกไปแล้ว
+	for plr in pairs(hbOrig) do
+		if not plr.Parent then hbRestore(plr) end
+	end
+end))
+bind(Players.PlayerRemoving:Connect(hbRestore))
+
+-- =====================================================================
+-- ESP  (ไม่ใช้ Drawing)
+-- =====================================================================
+local tags = {}
+local espConn, addedC, removedC
+local RED, GREEN = Color3.fromRGB(255, 60, 90), Color3.fromRGB(40, 255, 120)
+
+local function makeTag(plr)
+	if tags[plr] then return end
+	local bb = Instance.new("BillboardGui")
+	bb.AlwaysOnTop = true
+	bb.LightInfluence = 0
+	bb.Size = UDim2.fromScale(4, 6)
+	bb.ResetOnSpawn = false
+	bb.Enabled = false
+	local box = Instance.new("Frame")
+	box.AnchorPoint = Vector2.new(0.5, 0.5)
+	box.Position = UDim2.fromScale(0.5, 0.5)
+	box.Size = UDim2.fromScale(0.86, 1)
+	box.BackgroundTransparency = 1
+	box.Parent = bb
+	local outline = Instance.new("UIStroke")
+	outline.Color = Color3.new(0, 0, 0)
+	outline.Thickness = 3
+	outline.Transparency = 0.4
+	outline.Parent = box
+	local inner = Instance.new("Frame")
+	inner.Size = UDim2.fromScale(1, 1)
+	inner.BackgroundTransparency = 1
+	inner.Parent = box
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = RED
+	stroke.Thickness = 1.4
+	stroke.Parent = inner
+	local back = Instance.new("Frame")
+	back.Position = UDim2.fromScale(0, 0)
+	back.Size = UDim2.fromScale(0.05, 1)
+	back.BackgroundColor3 = Color3.new(0, 0, 0)
+	back.BackgroundTransparency = 0.3
+	back.BorderSizePixel = 0
+	back.Parent = bb
+	local bar = Instance.new("Frame")
+	bar.AnchorPoint = Vector2.new(0, 1)
+	bar.Position = UDim2.fromScale(0, 1)
+	bar.Size = UDim2.fromScale(1, 1)
+	bar.BorderSizePixel = 0
+	bar.Parent = back
+	bb.Parent = folder
+
+	local nb = Instance.new("BillboardGui")
+	nb.AlwaysOnTop = true
+	nb.LightInfluence = 0
+	nb.Size = UDim2.fromOffset(220, 18)
+	nb.ResetOnSpawn = false
+	nb.Enabled = false
+	local name = Instance.new("TextLabel")
+	name.Size = UDim2.fromScale(1, 1)
+	name.BackgroundTransparency = 1
+	name.TextColor3 = Color3.new(1, 1, 1)
+	name.TextStrokeTransparency = 0.2
+	name.Font = Enum.Font.GothamBold
+	name.TextSize = 13
+	name.Text = plr.DisplayName
+	name.Parent = nb
+	nb.Parent = folder
+	tags[plr] = {gui = bb, ngui = nb, bar = bar, name = name, stroke = stroke, outline = outline, back = back}
+end
+
+local function removeTag(plr)
+	local t = tags[plr]
+	if t then
+		pcall(function() t.gui:Destroy() end)
+		pcall(function() t.ngui:Destroy() end)
+		tags[plr] = nil
+	end
+end
+
+-- ขนาดตัวจริง (ไม่นับกล่องฮิตบล็อค/ของตกแต่ง/เอฟเฟกต์ใหญ่ผิดปกติ)
+local function charBounds(plr, ch, hrp)
+	local skip = hbOrig[plr] and hbOrig[plr].part
+	local minV, maxV
+	for _, p in ipairs(ch:GetChildren()) do
+		if p:IsA("BasePart") and p ~= skip and p.Name ~= "HumanoidRootPart" and p.Size.Magnitude < 60 then
+			local half = p.Size / 2
+			local pos = p.Position
+			local lo = pos - half
+			local hi = pos + half
+			if minV then
+				minV = Vector3.new(math.min(minV.X, lo.X), math.min(minV.Y, lo.Y), math.min(minV.Z, lo.Z))
+				maxV = Vector3.new(math.max(maxV.X, hi.X), math.max(maxV.Y, hi.Y), math.max(maxV.Z, hi.Z))
+			else
+				minV, maxV = lo, hi
+			end
+		end
+	end
+	if not minV then
+		return hrp.Position, Vector3.new(4, 5.5, 4)
+	end
+	-- ถ้าแปลงร่างเป็นโมเดลใหญ่ (ซ้อนใน Model) ใช้ BoundingBox แทน
+	local size = maxV - minV
+	if size.Y < 2 then
+		local ok, cf, sz = pcall(function() return ch:GetBoundingBox() end)
+		if ok then return cf.Position, sz end
+	end
+	return (minV + maxV) / 2, size
+end
+
+local function espStep()
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	for plr, t in pairs(tags) do
+		local ch, hum, hrp = getChar(plr)
+		if ch then
+			local center, size = charBounds(plr, ch, hrp)
+			local h = math.clamp(size.Y, 2, 80)
+			local w = math.clamp(math.max(size.X, size.Z) * 0.9, 1.5, 60)
+			local off = center - hrp.Position
+			t.gui.Adornee = hrp
+			t.ngui.Adornee = hrp
+			t.gui.Size = UDim2.fromScale(w / 0.86, h)
+			t.gui.StudsOffsetWorldSpace = off
+			t.ngui.StudsOffsetWorldSpace = off + Vector3.new(0, h / 2 + 0.8, 0)
+
+			local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+			t.bar.Size = UDim2.fromScale(1, pct)
+			t.bar.BackgroundColor3 = Color3.fromHSV(pct * 0.33, 0.9, 1)
+
+			local friend = isWL(plr)
+			local col = friend and GREEN or RED
+			t.stroke.Color = col
+			t.stroke.Enabled = S.espBox
+			t.outline.Enabled = S.espBox
+			t.back.Visible = S.espHealth
+			t.name.Visible = S.espName
+			t.name.TextColor3 = friend and Color3.fromRGB(150, 255, 190) or Color3.new(1, 1, 1)
+			local d = (cam.CFrame.Position - hrp.Position).Magnitude
+			t.name.Text = (friend and "♥ " or "") .. plr.DisplayName .. (S.espDist and ("  " .. math.floor(d) .. "m") or "")
+			t.gui.Enabled = S.espBox or S.espHealth
+			t.ngui.Enabled = S.espName
+		else
+			t.gui.Enabled = false
+			t.ngui.Enabled = false
+		end
+	end
+end
+
+local function ESP_Set(on)
+	S.esp = on and true or false
+	if espConn then espConn:Disconnect() espConn = nil end
+	if addedC then addedC:Disconnect() addedC = nil end
+	if removedC then removedC:Disconnect() removedC = nil end
+	for p in pairs(tags) do removeTag(p) end
+	if not S.esp then return end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP then makeTag(p) end
+	end
+	addedC = Players.PlayerAdded:Connect(function(p) if p ~= LP then makeTag(p) end end)
+	removedC = Players.PlayerRemoving:Connect(removeTag)
+	espConn = RunService.RenderStepped:Connect(espStep)
+end
+
+-- =====================================================================
+-- AIM LOCK
+-- - ทำงานหลังสคริปต์กล้องของเกม (BindToRenderStep Camera+1) -> ไม่สั่น/ไม่เอ๋อ
+-- - เก็บทิศเล็งของเราเอง แล้วค่อยๆ หมุนแบบไม่ขึ้นกับ FPS
+-- - ยึดเป้าเดิม ไม่สลับไปมา, มีเล็งดักหน้า (prediction)
+-- =====================================================================
+local locked = nil
+local aimPos = nil        -- ตำแหน่งเล็ง (คำนวณทุกเฟรม ใช้ใน hook)
+local aimDir = nil        -- ทิศกล้องที่เรากำลังลากอยู่
+local skillUntil = 0
+local pauseUntil = 0      -- ผู้เล่นหมุนกล้องเอง -> ปล่อยล็อคชั่วคราว
+
+-- ถ้าผู้เล่นลากกล้องเอง ให้ปล่อยล็อคทันที แล้วค่อยหาเป้าใหม่ตอนหยุดลาก
+bind(UIS.InputChanged:Connect(function(input, gp)
+	if not S.aim then return end
+	if input.UserInputType == Enum.UserInputType.Touch and not gp then
+		local cam = workspace.CurrentCamera
+		if cam and input.Position.X > cam.ViewportSize.X * 0.35 and input.Delta.Magnitude > 3 then
+			pauseUntil = tick() + 0.35
+		end
+	elseif input.UserInputType == Enum.UserInputType.MouseMovement and input.Delta.Magnitude > 6 then
+		pauseUntil = tick() + 0.35
+	end
+end))
+
+local function aimPart(ch)
+	if S.head then
+		local h = ch:FindFirstChild("Head")
+		if h then return h end
+	end
+	return ch:FindFirstChild("HumanoidRootPart")
+end
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+local function canSee(fromPos, toPos)
+	if not S.wallCheck then return true end
+	local list = {folder}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p.Character then table.insert(list, p.Character) end
+	end
+	rayParams.FilterDescendantsInstances = list
+	return workspace:Raycast(fromPos, toPos - fromPos, rayParams) == nil
+end
+
+local function predicted(part)
+	local v = part.AssemblyLinearVelocity
+	if v.Magnitude > 200 then v = v.Unit * 200 end -- กันวาร์ป/แดชแรงๆ ทำเล็งหลุด
+	return part.Position + v * S.predict
+end
+
+local function validTarget(plr, useFov, fovMul)
+	if not plr or not plr.Parent or not isEnemy(plr) then return end
+	local ch = getChar(plr)
+	if not ch then return end
+	local part = aimPart(ch)
+	if not part then return end
+	local cam = workspace.CurrentCamera
+	local dist = (cam.CFrame.Position - part.Position).Magnitude
+	if dist > S.range then return end
+	if useFov then
+		local sp, on = cam:WorldToViewportPoint(part.Position)
+		if not on then return end
+		local d2 = (Vector2.new(sp.X, sp.Y) - cam.ViewportSize / 2).Magnitude
+		if d2 > S.fov * (fovMul or 1) then return end
+	end
+	if not canSee(cam.CFrame.Position, part.Position) then return end
+	return part
+end
+
+local function findTarget(useFov)
+	local cam = workspace.CurrentCamera
+	local center = cam.ViewportSize / 2
+	local best, bestScore
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local part = validTarget(plr, useFov)
+		if part then
+			local score
+			if useFov then
+				local sp = cam:WorldToViewportPoint(part.Position)
+				score = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+			else
+				score = (cam.CFrame.Position - part.Position).Magnitude
+			end
+			if not bestScore or score < bestScore then best, bestScore = plr, score end
+		end
+	end
+	return best
+end
+
+local function screenDist(plr)
+	local ch = getChar(plr)
+	local part = ch and aimPart(ch)
+	if not part then return math.huge end
+	local cam = workspace.CurrentCamera
+	local sp = cam:WorldToViewportPoint(part.Position)
+	return (Vector2.new(sp.X, sp.Y) - cam.ViewportSize / 2).Magnitude
+end
+
+local function updateTarget()
+	-- ยึดเป้าเดิมเฉพาะตอนยังอยู่ในวง FOV  และสลับทันทีถ้ามีอีกคนใกล้กลางจอกว่าชัดเจน
+	local best = findTarget(true)
+	if locked and validTarget(locked, true, 1.1) then
+		if best and best ~= locked and screenDist(best) < screenDist(locked) - S.fov * 0.3 then
+			locked = best
+		end
+		return locked
+	end
+	locked = best
+	if not locked and S.skillSnap and (S.always or tick() < skillUntil) then
+		locked = findTarget(false) -- ตอนกดสกิล: ไม่มีในวงก็เอาคนใกล้สุด
+	end
+	return locked
+end
+
+bind(UIS.InputBegan:Connect(function(input, gp)
+	if not S.aim or not S.skillSnap then return end
+	if SKILL_KEYS[input.KeyCode] and not UIS:GetFocusedTextBox() then
+		skillUntil = tick() + 0.6
+	elseif gp and input.UserInputType == Enum.UserInputType.Touch then
+		-- มือถือ: แตะปุ่มสกิลบนจอ (ครึ่งขวาของจอ)
+		local cam = workspace.CurrentCamera
+		if cam and input.Position.X > cam.ViewportSize.X * 0.5 then
+			skillUntil = tick() + 0.6
+		end
+	end
+end))
+
+-- Hook Mouse.Hit / Mouse.Target -> ชี้ที่เป้า (ใช้ค่าที่คำนวณไว้แล้ว เบาเครื่อง)
+local hooked = false
+if hookmetamethod and newcclosure then
+	local ok = pcall(function()
+		local old
+		old = hookmetamethod(game, "__index", newcclosure(function(self, key)
+			if self == Mouse and aimPos and (key == "Hit" or key == "Target" or key == "X" or key == "Y" or key == "UnitRay") then
+				if not (checkcaller and checkcaller()) and S.aim and S.skillSnap and (S.always or tick() < skillUntil) then
+					if key == "Hit" then return CFrame.new(aimPos) end
+					if key == "Target" then
+						local ch = locked and locked.Character
+						local p = ch and aimPart(ch)
+						if p then return p end
+					else
+						local cam = workspace.CurrentCamera
+						local sp = cam:WorldToViewportPoint(aimPos)
+						if key == "X" then return sp.X end
+						if key == "Y" then return sp.Y end
+						if key == "UnitRay" then
+							return Ray.new(cam.CFrame.Position, (aimPos - cam.CFrame.Position).Unit)
+						end
+					end
+				end
+			end
+			return old(self, key)
+		end))
+	end)
+	hooked = ok
+end
+
+local fovCircle
+local RS_NAME = "NB_AimLock"
+pcall(function() RunService:UnbindFromRenderStep(RS_NAME) end)
+RunService:BindToRenderStep(RS_NAME, Enum.RenderPriority.Camera.Value + 1, function(dt)
+	local cam = workspace.CurrentCamera
+	if fovCircle then
+		fovCircle.Visible = S.aim and S.showFov
+		fovCircle.Size = UDim2.fromOffset(S.fov * 2, S.fov * 2)
+	end
+	if not S.aim or not cam then
+		locked, aimPos, aimDir = nil, nil, nil
+		return
+	end
+	if tick() < pauseUntil and not (S.skillSnap and tick() < skillUntil) then
+		locked, aimPos, aimDir = nil, nil, nil
+		return
+	end
+
+	local plr = updateTarget()
+	local ch = plr and getChar(plr)
+	local part = ch and aimPart(ch)
+	if not part then
+		aimPos, aimDir = nil, nil
+		return
+	end
+	aimPos = predicted(part)
+
+	local camPos = cam.CFrame.Position
+	local want = (aimPos - camPos)
+	if want.Magnitude < 0.5 then return end
+	want = want.Unit
+	if not aimDir then aimDir = cam.CFrame.LookVector end
+
+	local skilling = S.skillSnap and tick() < skillUntil
+	local s = skilling and 0.9 or math.clamp(S.smooth, 0.02, 1)
+	local alpha = 1 - (1 - s) ^ (dt * 60)   -- ไม่ขึ้นกับ FPS
+	aimDir = aimDir:Lerp(want, alpha)
+	if aimDir.Magnitude < 1e-3 then aimDir = want end
+	aimDir = aimDir.Unit
+	cam.CFrame = CFrame.lookAt(camPos, camPos + aimDir)
+
+	if skilling then
+		local myCh = LP.Character
+		local hrp = myCh and myCh:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			local flat = Vector3.new(aimPos.X, hrp.Position.Y, aimPos.Z)
+			if (flat - hrp.Position).Magnitude > 1 then
+				hrp.CFrame = CFrame.lookAt(hrp.Position, flat)
+			end
+		end
+	end
+end)
+
+-- =====================================================================
+-- วิ่งไว (เลื่อน CFrame ตามทิศเดิน ไม่แตะ WalkSpeed -> เกมรีเซ็ตไม่ได้)
+-- =====================================================================
+bind(RunService.Heartbeat:Connect(function(dt)
+	if not S.speed then return end
+	local ch = LP.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+	if not hum or not hrp or hum.Health <= 0 or hum.Sit then return end
+	local dir = hum.MoveDirection
+	if dir.Magnitude < 0.05 then return end
+	dir = Vector3.new(dir.X, 0, dir.Z)
+	if dir.Magnitude < 0.05 then return end
+	local step = dir.Unit * S.speedAmt * math.min(dt, 0.1)
+	-- กันทะลุกำแพง
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = {ch, folder}
+	local hit = workspace:Raycast(hrp.Position, step + dir.Unit * 1.5, rp)
+	if hit and hit.Instance.CanCollide then return end
+	hrp.CFrame = hrp.CFrame + step
+end))
+
+for _, p in ipairs(Players:GetPlayers()) do if p ~= LP then checkFriend(p) end end
+bind(Players.PlayerAdded:Connect(checkFriend))
+bind(Players.PlayerRemoving:Connect(function(p) if locked == p then locked = nil end end))
+
+-- =====================================================================
+-- NB HUB  UI v3  (น้ำเงิน-ชมพู)  ไม่ใช้รูป/CanvasGroup -> เสถียรบนมือถือ
+-- =====================================================================
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local Stats = game:GetService("Stats")
+
+local T = {
+	bg      = Color3.fromRGB(12, 13, 22),
+	side    = Color3.fromRGB(17, 18, 30),
+	el      = Color3.fromRGB(23, 24, 39),
+	elHover = Color3.fromRGB(30, 31, 50),
+	stroke  = Color3.fromRGB(44, 46, 72),
+	text    = Color3.fromRGB(236, 238, 250),
+	sub     = Color3.fromRGB(132, 136, 170),
+	blue    = Color3.fromRGB(64, 132, 255),
+	pink    = Color3.fromRGB(240, 82, 170),
+	off     = Color3.fromRGB(52, 54, 80),
+	white   = Color3.new(1, 1, 1),
+	green   = Color3.fromRGB(46, 204, 113),
+	red     = Color3.fromRGB(235, 70, 90),
+}
+local GRAD = ColorSequence.new(T.blue, T.pink)
+local F_B, F_M, F_R = Enum.Font.GothamBold, Enum.Font.GothamMedium, Enum.Font.Gotham
+
+local function tw(o, t, p, st, dir)
+	local x = TweenService:Create(o, TweenInfo.new(t, st or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), p)
+	x:Play()
+	return x
+end
+local function new(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props or {}) do o[k] = v end
+	if parent then o.Parent = parent end
+	return o
+end
+local function round(o, r) return new("UICorner", {CornerRadius = UDim.new(0, r)}, o) end
+local function stroke(o, c, th, tr) return new("UIStroke", {Color = c, Thickness = th or 1, Transparency = tr or 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, o) end
+local function gradient(o, rot) return new("UIGradient", {Color = GRAD, Rotation = rot or 0}, o) end
+local function pad(o, l, r, t, b)
+	return new("UIPadding", {PaddingLeft = UDim.new(0, l), PaddingRight = UDim.new(0, r or l), PaddingTop = UDim.new(0, t or l), PaddingBottom = UDim.new(0, b or t or l)}, o)
+end
+local function text(parent, str, size, color, font, align, props)
+	local l = new("TextLabel", {
+		BackgroundTransparency = 1, Text = str, TextSize = size, TextColor3 = color or T.text,
+		Font = font or F_M, TextXAlignment = align or Enum.TextXAlignment.Left,
+	}, parent)
+	for k, v in pairs(props or {}) do l[k] = v end
+	return l
+end
+local function isPress(i)
+	return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
+end
+local function isMove(i)
+	return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch
+end
+
+local controls = {}
+do
+	local v = workspace.CurrentCamera.ViewportSize
+	S.uiScale = math.floor(math.clamp(math.min(v.X / 640, v.Y / 430), 0.6, 1.1) * 20 + 0.5) / 20
+end
+
+local gui = new("ScreenGui", {Name = "NB_UI", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 999,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling}, PARENT)
+
+-- ---------- FOV circle ----------
+fovCircle = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	BackgroundTransparency = 1, Visible = false}, gui)
+round(fovCircle, 9999)
+gradient(stroke(fovCircle, T.white, 1.5, 0.1), 0)
+
+-- ---------- Notifications ----------
+local notifHolder = new("Frame", {AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -16, 1, -16),
+	Size = UDim2.fromOffset(250, 300), BackgroundTransparency = 1}, gui)
+new("UIListLayout", {Padding = UDim.new(0, 8), VerticalAlignment = Enum.VerticalAlignment.Bottom,
+	HorizontalAlignment = Enum.HorizontalAlignment.Right}, notifHolder)
+local function notify(title, msg, ok)
+	local holder = new("Frame", {Size = UDim2.fromOffset(240, 54), BackgroundTransparency = 1}, notifHolder)
+	local n = new("Frame", {Size = UDim2.fromScale(1, 1), Position = UDim2.fromOffset(260, 0),
+		BackgroundColor3 = T.el}, holder)
+	round(n, 10)
+	stroke(n, T.stroke, 1, 0)
+	local acc = new("Frame", {Size = UDim2.new(0, 3, 1, -16), Position = UDim2.fromOffset(8, 8),
+		BackgroundColor3 = T.white, BorderSizePixel = 0}, n)
+	round(acc, 2)
+	gradient(acc, 90)
+	text(n, title, 13, T.text, F_B, nil, {Position = UDim2.fromOffset(20, 9), Size = UDim2.new(1, -28, 0, 16)})
+	text(n, msg, 12, ok == false and T.red or T.sub, F_R, nil, {Position = UDim2.fromOffset(20, 28), Size = UDim2.new(1, -28, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd})
+	local prog = new("Frame", {Position = UDim2.new(0, 0, 1, -2), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = T.white, BorderSizePixel = 0}, n)
+	gradient(prog, 0)
+	tw(n, 0.4, {Position = UDim2.fromOffset(0, 0)})
+	tw(prog, 2.2, {Size = UDim2.new(0, 0, 0, 2)}, Enum.EasingStyle.Linear)
+	task.delay(2.3, function()
+		tw(n, 0.35, {Position = UDim2.fromOffset(260, 0)}, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+		task.wait(0.36)
+		holder:Destroy()
+	end)
+end
+
+-- ---------- Window ----------
+local W, H = 600, 380
+local win = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(W, H), BackgroundTransparency = 1, Visible = false}, gui)
+local scale = new("UIScale", {Scale = S.uiScale * 0.92}, win)
+
+-- เงา (ซ้อนชั้น ไม่ใช้รูป)
+local shadows = {}
+for i = 1, 5 do
+	local s = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 4 + i),
+		Size = UDim2.new(1, i * 6, 1, i * 6), BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 1, ZIndex = 0}, win)
+	round(s, 14 + i * 3)
+	shadows[i] = s
+end
+-- แสงเรืองไล่สีรอบขอบ
+local glow = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.new(1, 6, 1, 6), BackgroundTransparency = 1, ZIndex = 0}, win)
+round(glow, 16)
+local glowStroke = stroke(glow, T.white, 4, 1)
+local glowGrad = gradient(glowStroke, 45)
+
+local main = new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = T.bg, ZIndex = 1}, win)
+round(main, 14)
+local borderStroke = stroke(main, T.white, 1.2, 0)
+local borderGrad = gradient(borderStroke, 45)
+
+-- ---------- Sidebar ----------
+local SIDE_W = 168
+local side = new("Frame", {Size = UDim2.new(0, SIDE_W, 1, 0), BackgroundColor3 = T.side}, main)
+round(side, 14)
+new("Frame", {Position = UDim2.new(1, -14, 0, 0), Size = UDim2.new(0, 14, 1, 0), BackgroundColor3 = T.side, BorderSizePixel = 0}, side)
+new("Frame", {Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 1, 1, 0), BackgroundColor3 = T.stroke, BorderSizePixel = 0}, side)
+
+-- โลโก้
+local logo = new("Frame", {Position = UDim2.fromOffset(16, 16), Size = UDim2.fromOffset(36, 36), BackgroundColor3 = T.white}, side)
+round(logo, 10)
+local logoGrad = gradient(logo, 45)
+text(logo, "NB", 15, T.white, F_B, Enum.TextXAlignment.Center, {Size = UDim2.fromScale(1, 1)})
+local brand = text(side, "NB HUB", 17, T.white, F_B, nil, {Position = UDim2.fromOffset(60, 16), Size = UDim2.fromOffset(100, 20)})
+local brandGrad = gradient(brand, 0)
+text(side, "v3.1  •  Premium", 11, T.sub, F_R, nil, {Position = UDim2.fromOffset(60, 36), Size = UDim2.fromOffset(100, 14)})
+
+-- ปุ่มแท็บ
+local tabList = new("Frame", {Position = UDim2.fromOffset(10, 70), Size = UDim2.new(1, -20, 1, -140), BackgroundTransparency = 1}, side)
+new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, tabList)
+
+-- โปรไฟล์ล่าง
+local prof = new("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -10), Size = UDim2.new(1, -20, 0, 50), BackgroundColor3 = T.el}, side)
+round(prof, 10)
+stroke(prof, T.stroke, 1, 0)
+local av = new("ImageLabel", {Position = UDim2.fromOffset(8, 9), Size = UDim2.fromOffset(32, 32), BackgroundColor3 = T.off, Image = ""}, prof)
+round(av, 16)
+gradient(stroke(av, T.white, 1.5, 0), 45)
+task.spawn(function()
+	local ok, img = pcall(function()
+		return Players:GetUserThumbnailAsync(LP.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
+	end)
+	if ok then av.Image = img end
+end)
+text(prof, LP.DisplayName, 13, T.text, F_B, nil, {Position = UDim2.fromOffset(48, 9), Size = UDim2.new(1, -54, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd})
+local statLbl = text(prof, "-- fps • -- ms", 11, T.sub, F_R, nil, {Position = UDim2.fromOffset(48, 27), Size = UDim2.new(1, -54, 0, 14)})
+
+-- ---------- Content ----------
+local content = new("Frame", {Position = UDim2.fromOffset(SIDE_W + 1, 0), Size = UDim2.new(1, -SIDE_W - 1, 1, 0), BackgroundTransparency = 1}, main)
+local topbar = new("Frame", {Size = UDim2.new(1, 0, 0, 58), BackgroundTransparency = 1}, content)
+local pageTitle = text(topbar, "", 19, T.text, F_B, nil, {Position = UDim2.fromOffset(20, 12), Size = UDim2.new(1, -120, 0, 22)})
+local pageDesc = text(topbar, "", 12, T.sub, F_R, nil, {Position = UDim2.fromOffset(20, 34), Size = UDim2.new(1, -120, 0, 14)})
+new("Frame", {Position = UDim2.new(0, 20, 1, -1), Size = UDim2.new(1, -40, 0, 1), BackgroundColor3 = T.stroke, BorderSizePixel = 0}, topbar)
+
+local function topBtn(icon, x, hover)
+	local b = new("TextButton", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, x, 0, 15), Size = UDim2.fromOffset(28, 28),
+		BackgroundColor3 = T.el, Text = icon, TextColor3 = T.sub, Font = F_B, TextSize = 14, AutoButtonColor = false}, topbar)
+	round(b, 8)
+	local st = stroke(b, T.stroke, 1, 0)
+	b.MouseEnter:Connect(function() tw(b, 0.15, {BackgroundColor3 = hover, TextColor3 = T.white}) tw(st, 0.15, {Transparency = 1}) end)
+	b.MouseLeave:Connect(function() tw(b, 0.15, {BackgroundColor3 = T.el, TextColor3 = T.sub}) tw(st, 0.15, {Transparency = 0}) end)
+	return b
+end
+local closeBtn = topBtn("✕", -16, T.red)
+local minBtn = topBtn("—", -50, T.blue)
+
+local pagesHolder = new("Frame", {Position = UDim2.fromOffset(0, 58), Size = UDim2.new(1, 0, 1, -58), BackgroundTransparency = 1, ClipsDescendants = true}, content)
+
+-- ---------- Drag ----------
+local function draggable(handle, target, onClick)
+	local dragging, moved, ds, sp
+	bind(handle.InputBegan:Connect(function(i)
+		if isPress(i) then dragging, moved, ds, sp = true, false, i.Position, target.Position end
+	end))
+	bind(UIS.InputChanged:Connect(function(i)
+		if dragging and isMove(i) then
+			local d = i.Position - ds
+			if d.Magnitude > 6 then moved = true end
+			if moved then
+				target.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
+			end
+		end
+	end))
+	bind(UIS.InputEnded:Connect(function(i)
+		if isPress(i) and dragging then
+			dragging = false
+			if onClick and not moved then onClick() end
+		end
+	end))
+end
+draggable(topbar, win)
+draggable(side, win)
+
+-- ---------- Open / Close ----------
+local isOpen = false
+local function setOpen(v)
+	isOpen = v
+	if v then
+		win.Visible = true
+		scale.Scale = S.uiScale * 0.92
+		tw(scale, 0.45, {Scale = S.uiScale}, Enum.EasingStyle.Back)
+		for i, s in ipairs(shadows) do tw(s, 0.4, {BackgroundTransparency = 0.82 + i * 0.03}) end
+		tw(glowStroke, 0.5, {Transparency = 0.45})
+	else
+		for _, s in ipairs(shadows) do tw(s, 0.2, {BackgroundTransparency = 1}) end
+		tw(glowStroke, 0.2, {Transparency = 1})
+		local x = tw(scale, 0.22, {Scale = S.uiScale * 0.85}, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+		x.Completed:Connect(function() if not isOpen then win.Visible = false end end)
+	end
+end
+minBtn.MouseButton1Click:Connect(function() setOpen(false) end)
+
+-- ---------- Tabs ----------
+local tabs, current = {}, nil
+local function selectTab(id)
+	if current == id then return end
+	for k, t in pairs(tabs) do
+		local on = (k == id)
+		tw(t.btn, 0.25, {BackgroundTransparency = on and 0 or 1})
+		tw(t.lbl, 0.25, {TextColor3 = on and T.white or T.sub})
+		tw(t.ic, 0.25, {TextColor3 = on and T.white or T.sub})
+		tw(t.bar, 0.3, {Size = on and UDim2.fromOffset(3, 18) or UDim2.fromOffset(3, 0)}, Enum.EasingStyle.Back)
+		if on then
+			t.page.Visible = true
+			t.page.Position = UDim2.fromOffset(0, 14)
+			t.page.CanvasPosition = Vector2.zero
+			tw(t.page, 0.35, {Position = UDim2.fromOffset(0, 0)})
+			pageTitle.Text = t.title
+			pageDesc.Text = t.desc
+		else
+			t.page.Visible = false
+		end
+	end
+	current = id
+end
+
+local order = 0
+local function newTab(id, icon, title, desc)
+	order += 1
+	local btn = new("TextButton", {Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = T.el, BackgroundTransparency = 1,
+		Text = "", AutoButtonColor = false, LayoutOrder = order}, tabList)
+	round(btn, 8)
+	local bar = new("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(3, 0),
+		BackgroundColor3 = T.white, BorderSizePixel = 0}, btn)
+	round(bar, 2)
+	gradient(bar, 90)
+	local ic = text(btn, icon, 14, T.sub, F_B, Enum.TextXAlignment.Center, {Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(20, 36)})
+	local lbl = text(btn, title, 14, T.sub, F_M, nil, {Position = UDim2.fromOffset(38, 0), Size = UDim2.new(1, -44, 1, 0)})
+	local page = new("ScrollingFrame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+		ScrollBarThickness = 3, ScrollBarImageColor3 = T.pink, AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		CanvasSize = UDim2.new(), Visible = false, ScrollingDirection = Enum.ScrollingDirection.Y}, pagesHolder)
+	new("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, page)
+	pad(page, 20, 20, 14, 16)
+	btn.MouseEnter:Connect(function() if current ~= id then tw(lbl, 0.15, {TextColor3 = T.text}) end end)
+	btn.MouseLeave:Connect(function() if current ~= id then tw(lbl, 0.15, {TextColor3 = T.sub}) end end)
+	btn.MouseButton1Click:Connect(function() selectTab(id) end)
+	tabs[id] = {btn = btn, lbl = lbl, ic = ic, bar = bar, page = page, title = title, desc = desc}
+	return page
+end
+
+-- ---------- Components ----------
+local lo = 0
+local function nextOrder() lo += 1 return lo end
+
+local function Section(page, title)
+	local f = new("Frame", {Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, LayoutOrder = nextOrder()}, page)
+	local l = text(f, string.upper(title), 11, T.white, F_B, nil, {Position = UDim2.fromOffset(0, 8), Size = UDim2.new(1, 0, 0, 14)})
+	gradient(l, 0)
+	return f
+end
+
+local function Element(page, h)
+	local f = new("TextButton", {Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = T.el, Text = "", AutoButtonColor = false, LayoutOrder = nextOrder()}, page)
+	round(f, 10)
+	local st = stroke(f, T.stroke, 1, 0)
+	f.MouseEnter:Connect(function() tw(f, 0.15, {BackgroundColor3 = T.elHover}) end)
+	f.MouseLeave:Connect(function() tw(f, 0.15, {BackgroundColor3 = T.el}) end)
+	return f, st
+end
+
+local function titles(f, title, desc)
+	if desc then
+		text(f, title, 14, T.text, F_M, nil, {Position = UDim2.fromOffset(14, 9), Size = UDim2.new(1, -90, 0, 16)})
+		text(f, desc, 11, T.sub, F_R, nil, {Position = UDim2.fromOffset(14, 27), Size = UDim2.new(1, -90, 0, 14), TextTruncate = Enum.TextTruncate.AtEnd})
+	else
+		text(f, title, 14, T.text, F_M, nil, {Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -90, 1, 0)})
+	end
+end
+
+local function Toggle(page, title, desc, key, cb)
+	local f, st = Element(page, desc and 50 or 40)
+	titles(f, title, desc)
+	local track = new("Frame", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(40, 22), BackgroundColor3 = T.off}, f)
+	round(track, 11)
+	local tg = gradient(track, 0)
+	local knob = new("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 3, 0.5, 0), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = T.white}, track)
+	round(knob, 8)
+	local function set(v, silent)
+		v = v and true or false
+		S[key] = v
+		tg.Enabled = v
+		track.BackgroundColor3 = v and T.white or T.off
+		tw(knob, 0.3, {Position = v and UDim2.new(0, 21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)}, Enum.EasingStyle.Back)
+		tw(st, 0.25, {Color = v and T.pink or T.stroke, Transparency = v and 0.55 or 0})
+		if cb and not silent then cb(v) end
+	end
+	set(S[key], true)
+	f.MouseButton1Click:Connect(function()
+		set(not S[key])
+		notify(title, S[key] and "เปิดใช้งานแล้ว" or "ปิดใช้งานแล้ว")
+	end)
+	controls[key] = set
+end
+
+local function Slider(page, title, key, min, max, step, suffix, cb)
+	local f = Element(page, 56)
+	text(f, title, 14, T.text, F_M, nil, {Position = UDim2.fromOffset(14, 8), Size = UDim2.new(1, -100, 0, 16)})
+	local vbox = new("Frame", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 6), Size = UDim2.fromOffset(58, 22), BackgroundColor3 = T.bg}, f)
+	round(vbox, 6)
+	stroke(vbox, T.stroke, 1, 0)
+	local vl = text(vbox, "", 12, T.text, F_B, Enum.TextXAlignment.Center, {Size = UDim2.fromScale(1, 1)})
+	local bar = new("Frame", {Position = UDim2.new(0, 14, 0, 38), Size = UDim2.new(1, -28, 0, 6), BackgroundColor3 = T.off, BorderSizePixel = 0}, f)
+	round(bar, 3)
+	local fill = new("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = T.white, BorderSizePixel = 0}, bar)
+	round(fill, 3)
+	gradient(fill, 0)
+	local knob = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = T.white}, bar)
+	round(knob, 7)
+	stroke(knob, T.pink, 2, 0)
+	local function fmt(v)
+		if step < 1 then return string.format("%.2f", v) end
+		return tostring(math.floor(v + 0.5))
+	end
+	local function set(v, silent)
+		v = math.clamp(math.floor((v - min) / step + 0.5) * step + min, min, max)
+		S[key] = v
+		local a = (v - min) / (max - min)
+		tw(fill, 0.08, {Size = UDim2.fromScale(a, 1)}, Enum.EasingStyle.Linear)
+		tw(knob, 0.08, {Position = UDim2.fromScale(a, 0.5)}, Enum.EasingStyle.Linear)
+		vl.Text = fmt(v) .. (suffix or "")
+		if cb and not silent then cb(v) end
+	end
+	set(S[key], true)
+	local dragging = false
+	local function from(i) set(min + (max - min) * math.clamp((i.Position.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)) end
+	f.InputBegan:Connect(function(i)
+		if isPress(i) then
+			dragging = true
+			tw(knob, 0.15, {Size = UDim2.fromOffset(18, 18)})
+			from(i)
+		end
+	end)
+	bind(UIS.InputChanged:Connect(function(i) if dragging and isMove(i) then from(i) end end))
+	bind(UIS.InputEnded:Connect(function(i)
+		if dragging and isPress(i) then
+			dragging = false
+			tw(knob, 0.15, {Size = UDim2.fromOffset(14, 14)})
+		end
+	end))
+	controls[key] = set
+end
+
+local function Button(page, title, desc, cb, danger)
+	local f, st = Element(page, desc and 50 or 40)
+	titles(f, title, desc)
+	local chip = new("TextLabel", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(60, 24),
+		BackgroundColor3 = danger and T.red or T.white, Text = danger and "STOP" or "RUN", TextColor3 = T.white, Font = F_B, TextSize = 11}, f)
+	round(chip, 6)
+	if not danger then gradient(chip, 0) end
+	f.MouseButton1Down:Connect(function() tw(chip, 0.1, {Size = UDim2.fromOffset(54, 21)}) end)
+	f.MouseButton1Up:Connect(function() tw(chip, 0.25, {Size = UDim2.fromOffset(60, 24)}, Enum.EasingStyle.Back) end)
+	f.MouseLeave:Connect(function() tw(chip, 0.2, {Size = UDim2.fromOffset(60, 24)}) end)
+	f.MouseButton1Click:Connect(cb)
+end
+
+local function Paragraph(page, title, body)
+	local f = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = T.el, LayoutOrder = nextOrder()}, page)
+	round(f, 10)
+	stroke(f, T.stroke, 1, 0)
+	pad(f, 14, 14, 10, 10)
+	new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, f)
+	text(f, title, 13, T.text, F_B, nil, {Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1})
+	local b = text(f, body, 12, T.sub, F_R, nil, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, LayoutOrder = 2})
+	return b
+end
+
+-- Dropdown เลือกหลายคน (whitelist)
+local function FriendDropdown(page)
+	local HEAD, BODY = 50, 250
+	local box = new("Frame", {Size = UDim2.new(1, 0, 0, HEAD), BackgroundColor3 = T.el, ClipsDescendants = true, LayoutOrder = nextOrder()}, page)
+	round(box, 10)
+	local bst = stroke(box, T.stroke, 1, 0)
+	local hb = new("TextButton", {Size = UDim2.new(1, 0, 0, HEAD), BackgroundTransparency = 1, Text = "", AutoButtonColor = false}, box)
+	text(hb, "รายชื่อเพื่อน", 14, T.text, F_M, nil, {Position = UDim2.fromOffset(14, 9), Size = UDim2.new(1, -130, 0, 16)})
+	local summary = text(hb, "ยังไม่ได้เลือก", 11, T.sub, F_R, nil, {Position = UDim2.fromOffset(14, 27), Size = UDim2.new(1, -130, 0, 14), TextTruncate = Enum.TextTruncate.AtEnd})
+	local badge = new("TextLabel", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -40, 0.5, 0), Size = UDim2.fromOffset(34, 22),
+		BackgroundColor3 = T.white, Text = "0", TextColor3 = T.white, Font = F_B, TextSize = 12}, hb)
+	round(badge, 11)
+	gradient(badge, 0)
+	local arrow = text(hb, "▾", 16, T.sub, F_B, Enum.TextXAlignment.Center, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(20, 20)})
+
+	local body = new("Frame", {Position = UDim2.fromOffset(0, HEAD), Size = UDim2.new(1, 0, 0, BODY), BackgroundTransparency = 1}, box)
+	new("Frame", {Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 0, 1), BackgroundColor3 = T.stroke, BorderSizePixel = 0}, body)
+	local search = new("TextBox", {Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 0, 32), BackgroundColor3 = T.bg,
+		PlaceholderText = "ค้นหาชื่อผู้เล่น...", PlaceholderColor3 = T.sub, Text = "", TextColor3 = T.text,
+		Font = F_R, TextSize = 13, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left}, body)
+	round(search, 8)
+	local sst = stroke(search, T.stroke, 1, 0)
+	pad(search, 10, 10, 0, 0)
+	search.Focused:Connect(function() tw(sst, 0.2, {Color = T.pink}) end)
+	search.FocusLost:Connect(function() tw(sst, 0.2, {Color = T.stroke}) end)
+
+	local function mini(str, x, w, col)
+		local b = new("TextButton", {Position = UDim2.new(x, x == 0 and 12 or 4, 0, 50), Size = UDim2.new(w, -16, 0, 26),
+			BackgroundColor3 = T.bg, Text = str, TextColor3 = T.sub, Font = F_M, TextSize = 12, AutoButtonColor = false}, body)
+		round(b, 7)
+		local s = stroke(b, T.stroke, 1, 0)
+		b.MouseEnter:Connect(function() tw(b, 0.15, {TextColor3 = T.white, BackgroundColor3 = col}) tw(s, 0.15, {Transparency = 1}) end)
+		b.MouseLeave:Connect(function() tw(b, 0.15, {TextColor3 = T.sub, BackgroundColor3 = T.bg}) tw(s, 0.15, {Transparency = 0}) end)
+		return b
+	end
+	local allB = mini("เลือกทั้งหมด", 0, 0.5, T.blue)
+	local clrB = mini("ล้างทั้งหมด", 0.5, 0.5, T.red)
+
+	local list = new("ScrollingFrame", {Position = UDim2.fromOffset(12, 84), Size = UDim2.new(1, -24, 0, BODY - 94), BackgroundTransparency = 1,
+		BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.pink, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new()}, body)
+	new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.Name}, list)
+	local empty = text(list, "ไม่มีผู้เล่นอื่นในเซิร์ฟ", 12, T.sub, F_R, Enum.TextXAlignment.Center, {Size = UDim2.new(1, 0, 0, 30), Visible = false})
+
+	local function refreshHead()
+		local n, names = 0, {}
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LP and WL[p.UserId] then
+				n += 1
+				table.insert(names, p.DisplayName)
+			end
+		end
+		badge.Text = tostring(n)
+		summary.Text = n == 0 and "ยังไม่ได้เลือก" or table.concat(names, ", ")
+	end
+
+	local rows = {}
+	local function rebuild()
+		for _, r in pairs(rows) do r:Destroy() end
+		rows = {}
+		local q = search.Text:lower()
+		local count = 0
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= LP and (q == "" or plr.Name:lower():find(q, 1, true) or plr.DisplayName:lower():find(q, 1, true)) then
+				count += 1
+				local r = new("TextButton", {Name = plr.DisplayName:lower(), Size = UDim2.new(1, -6, 0, 36), BackgroundColor3 = T.bg, Text = "", AutoButtonColor = false}, list)
+				round(r, 8)
+				local rs = stroke(r, T.stroke, 1, 0)
+				local ck = new("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 10, 0.5, 0), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = T.off}, r)
+				round(ck, 5)
+				local cg = gradient(ck, 45)
+				local mark = text(ck, "✓", 13, T.white, F_B, Enum.TextXAlignment.Center, {Size = UDim2.fromScale(1, 1)})
+				text(r, plr.DisplayName, 13, T.text, F_M, nil, {Position = UDim2.fromOffset(38, 3), Size = UDim2.new(1, -80, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd})
+				text(r, "@" .. plr.Name, 11, T.sub, F_R, nil, {Position = UDim2.fromOffset(38, 19), Size = UDim2.new(1, -80, 0, 13), TextTruncate = Enum.TextTruncate.AtEnd})
+				if friendCache[plr.UserId] then
+					local fb = new("TextLabel", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(44, 18),
+						BackgroundColor3 = T.blue, BackgroundTransparency = 0.7, Text = "FRIEND", TextColor3 = T.blue, Font = F_B, TextSize = 9}, r)
+					round(fb, 5)
+				end
+				local function paint()
+					local on = WL[plr.UserId] and true or false
+					cg.Enabled = on
+					mark.Visible = on
+					ck.BackgroundColor3 = on and T.white or T.off
+					tw(rs, 0.2, {Color = on and T.pink or T.stroke, Transparency = on and 0.4 or 0})
+				end
+				paint()
+				r.MouseButton1Click:Connect(function()
+					if WL[plr.UserId] then WL[plr.UserId] = nil else WL[plr.UserId] = true end
+					if locked == plr then locked = nil end
+					tw(ck, 0.08, {Size = UDim2.fromOffset(14, 14)}).Completed:Connect(function()
+						tw(ck, 0.2, {Size = UDim2.fromOffset(18, 18)}, Enum.EasingStyle.Back)
+					end)
+					paint()
+					refreshHead()
+				end)
+				rows[plr] = r
+			end
+		end
+		empty.Visible = count == 0
+		refreshHead()
+	end
+
+	local open = false
+	hb.MouseButton1Click:Connect(function()
+		open = not open
+		tw(box, 0.4, {Size = UDim2.new(1, 0, 0, open and HEAD + BODY or HEAD)})
+		tw(arrow, 0.3, {Rotation = open and 180 or 0})
+		tw(bst, 0.3, {Color = open and T.pink or T.stroke, Transparency = open and 0.4 or 0})
+		if open then rebuild() end
+	end)
+	allB.MouseButton1Click:Connect(function()
+		for _, p in ipairs(Players:GetPlayers()) do if p ~= LP then WL[p.UserId] = true end end
+		locked = nil
+		rebuild()
+		notify("Whitelist", "เลือกทุกคนแล้ว")
+	end)
+	clrB.MouseButton1Click:Connect(function()
+		for k in pairs(WL) do WL[k] = nil end
+		rebuild()
+		notify("Whitelist", "ล้างรายชื่อแล้ว")
+	end)
+	search:GetPropertyChangedSignal("Text"):Connect(rebuild)
+	bind(Players.PlayerAdded:Connect(function() task.wait(0.5) rebuild() end))
+	bind(Players.PlayerRemoving:Connect(function() task.defer(rebuild) end))
+	rebuild()
+	return rebuild
+end
+
+-- =====================================================================
+-- Pages
+-- =====================================================================
+local pESP = newTab("esp", "●", "ESP", "มองเห็นผู้เล่นทุกคนผ่านกำแพง")
+Section(pESP, "หลัก")
+Toggle(pESP, "เปิด ESP", "กรอบ + หลอดเลือด + ชื่อ", "esp", ESP_Set)
+Section(pESP, "การแสดงผล")
+Toggle(pESP, "กรอบตัวละคร", "ปรับขนาดตามตัว (แปลงร่างได้)", "espBox")
+Toggle(pESP, "หลอดเลือด", nil, "espHealth")
+Toggle(pESP, "ชื่อผู้เล่น", nil, "espName")
+Toggle(pESP, "ระยะทาง", nil, "espDist")
+
+local pAIM = newTab("aim", "◎", "Aimbot", "ล็อคเป้าแบบเนียนและสกิลพุ่งหาศัตรู")
+Section(pAIM, "หลัก")
+Toggle(pAIM, "Aim Lock", "กล้องลากไปหาศัตรูอย่างนุ่มนวล", "aim", function(v) if not v then locked = nil end end)
+Toggle(pAIM, "Skill Snap", "กดสกิล = หันตัว/กล้อง/เมาส์ไปที่เป้า", "skillSnap")
+Toggle(pAIM, "ล็อคสกิลตลอด", "แนะนำสำหรับมือถือ", "always")
+Section(pAIM, "ปรับแต่ง")
+Slider(pAIM, "ความนุ่ม (Smooth)", "smooth", 0.05, 1, 0.01)
+Slider(pAIM, "รัศมี FOV", "fov", 50, 600, 10, "px")
+Slider(pAIM, "ระยะไกลสุด", "range", 100, 5000, 50, "m")
+Slider(pAIM, "เล็งดักหน้า (Prediction)", "predict", 0, 0.4, 0.01, "s")
+Section(pAIM, "ตัวกรอง")
+Toggle(pAIM, "แสดงวง FOV", nil, "showFov")
+Toggle(pAIM, "ข้ามทีมเดียวกัน", "เปิดถ้าเป็นทหารเรือ (ตีพวกเดียวกันไม่ได้)", "teamCheck")
+Toggle(pAIM, "ข้ามเป้าหลังกำแพง", nil, "wallCheck")
+Toggle(pAIM, "ล็อคหัว", "ปิด = ล็อคลำตัว", "head")
+
+local pCMB = newTab("combat", "◆", "Combat", "ขยายฮิตบล็อคศัตรู")
+Section(pCMB, "Hitbox")
+Toggle(pCMB, "ขยายฮิตบล็อค", "ศัตรูตัวใหญ่ + แดงทั้งตัว", "hitbox")
+Slider(pCMB, "ขนาด", "hbSize", 2, 30, 1, " studs")
+Slider(pCMB, "ความโปร่งใส", "hbTrans", 0, 1, 0.05)
+Paragraph(pCMB, "หมายเหตุ", "ขยาย UpperTorso (หรือ ModelHitbox ตอนแปลงร่าง) ซึ่งเป็นชิ้นที่เกมนับโดน  ปิดการชนทุกเฟรมจึงไม่ติด/ไม่ดันตัวเรา  แนะนำ 8-15  เพื่อนใน Whitelist ไม่ถูกขยาย")
+
+local pPL = newTab("player", "▲", "Player", "ปรับตัวละครของเรา")
+Section(pPL, "การเคลื่อนที่")
+Toggle(pPL, "วิ่งไว", "เพิ่มความเร็วตามทิศที่เดิน (ไม่ทะลุกำแพง)", "speed")
+Slider(pPL, "ความเร็วเพิ่ม", "speedAmt", 5, 150, 1, " /s")
+Paragraph(pPL, "คำแนะนำ", "ใช้ 20-60 จะเนียนสุด ถ้าเร็วเกินเซิร์ฟเวอร์อาจดึงตัวกลับ")
+
+local pFR = newTab("friends", "♥", "Whitelist", "เพื่อน: ไม่ล็อค • ไม่ขยาย • ESP สีเขียว")
+Section(pFR, "เลือกเพื่อน (หลายคนได้)")
+local rebuildFriends = FriendDropdown(pFR)
+Toggle(pFR, "เพื่อน Roblox อัตโนมัติ", "ใส่เพื่อนในบัญชีให้เอง", "autoFriend", function() rebuildFriends() end)
+
+local pSET = newTab("settings", "≡", "Settings", "หน้าตา • คอนฟิก • ระบบ")
+Section(pSET, "หน้าตา")
+Slider(pSET, "ขนาดเมนู", "uiScale", 0.6, 1.2, 0.05, "x", function(v) if isOpen then scale.Scale = v end end)
+Section(pSET, "คอนฟิก")
+Button(pSET, "บันทึกการตั้งค่า", "เก็บค่า + รายชื่อเพื่อน", function()
+	local d = {S = {}, WL = {}}
+	for k in pairs(controls) do d.S[k] = S[k] end
+	for id in pairs(WL) do table.insert(d.WL, id) end
+	local ok = pcall(function() writefile("NB_config.json", HttpService:JSONEncode(d)) end)
+	notify("Config", ok and "บันทึกสำเร็จ" or "executor ไม่รองรับ writefile", ok)
+end)
+Button(pSET, "โหลดการตั้งค่า", "อ่านจาก NB_config.json", function()
+	local ok, d = pcall(function() return HttpService:JSONDecode(readfile("NB_config.json")) end)
+	if not ok or type(d) ~= "table" then notify("Config", "ไม่พบไฟล์ที่บันทึก", false) return end
+	for k, v in pairs(d.S or {}) do if controls[k] then pcall(controls[k], v) end end
+	for k in pairs(WL) do WL[k] = nil end
+	for _, id in ipairs(d.WL or {}) do WL[id] = true end
+	rebuildFriends()
+	notify("Config", "โหลดสำเร็จ")
+end)
+Section(pSET, "ระบบ")
+Paragraph(pSET, "สถานะ", (hooked and "Mouse hook: พร้อมใช้งาน" or "Mouse hook: ไม่รองรับ (สกิลจะหมุนกล้อง/ตัวแทน)") .. "\nRightShift = ซ่อน/แสดงเมนู")
+Button(pSET, "ปิดสคริปต์", "ยกเลิกทุกฟังก์ชันและลบ UI", function() if env.__MENU_CLEAN then env.__MENU_CLEAN() end end, true)
+
+-- =====================================================================
+-- Floating button
+-- =====================================================================
+local fab = new("Frame", {Size = UDim2.fromOffset(50, 50), Position = UDim2.new(0, 16, 0.32, 0), BackgroundTransparency = 1}, gui)
+local fabShadow = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 3), Size = UDim2.new(1, 8, 1, 8),
+	BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.7}, fab)
+round(fabShadow, 30)
+local fabRing = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, 6, 1, 6), BackgroundTransparency = 1}, fab)
+round(fabRing, 30)
+local ringStroke = stroke(fabRing, T.white, 2, 0.3)
+local ringGrad = gradient(ringStroke, 0)
+local fabBtn = new("TextButton", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = T.white, Text = "NB", TextColor3 = T.white,
+	Font = F_B, TextSize = 17, AutoButtonColor = false}, fab)
+round(fabBtn, 25)
+local fabGrad = gradient(fabBtn, 45)
+draggable(fabBtn, fab, function()
+	tw(fabBtn, 0.08, {Size = UDim2.fromScale(0.86, 0.86), Position = UDim2.fromScale(0.07, 0.07)}).Completed:Connect(function()
+		tw(fabBtn, 0.3, {Size = UDim2.fromScale(1, 1), Position = UDim2.fromScale(0, 0)}, Enum.EasingStyle.Back)
+	end)
+	setOpen(not isOpen)
+end)
+
+closeBtn.MouseButton1Click:Connect(function() if env.__MENU_CLEAN then env.__MENU_CLEAN() end end)
+bind(UIS.InputBegan:Connect(function(i, gp)
+	if not gp and i.KeyCode == Enum.KeyCode.RightShift then setOpen(not isOpen) end
+end))
+
+-- แอนิเมชัน + สถานะ
+do
+	local t, acc, frames = 0, 0, 0
+	bind(RunService.RenderStepped:Connect(function(dt)
+		t += dt
+		local r = (t * 50) % 360
+		borderGrad.Rotation = r
+		glowGrad.Rotation = r
+		ringGrad.Rotation = r
+		fabGrad.Rotation = -r
+		logoGrad.Rotation = r
+		brandGrad.Offset = Vector2.new(math.sin(t * 1.4) * 0.4, 0)
+		ringStroke.Transparency = 0.35 + math.sin(t * 3) * 0.25
+		if isOpen then glowStroke.Transparency = 0.5 + math.sin(t * 2) * 0.15 end
+		acc += dt
+		frames += 1
+		if acc >= 0.5 then
+			local ping = 0
+			pcall(function() ping = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue()) end)
+			statLbl.Text = math.floor(frames / acc) .. " fps  •  " .. ping .. " ms"
+			acc, frames = 0, 0
+		end
+	end))
+end
+
+selectTab("esp")
+setOpen(true)
+notify("NB HUB", "โหลดสำเร็จ  •  ยินดีต้อนรับ " .. LP.DisplayName)
+
+env.__MENU_CLEAN = function()
+	pcall(function() RunService:UnbindFromRenderStep(RS_NAME) end)
+	ESP_Set(false)
+	S.hitbox = false
+	S.aim = false
+	S.speed = false
+	for p in pairs(hbOrig) do hbRestore(p) end
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	pcall(function() gui:Destroy() end)
+	pcall(function() folder:Destroy() end)
+	env.__MENU_CLEAN = nil
+end
