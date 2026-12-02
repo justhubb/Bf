@@ -1,5 +1,5 @@
 -- =====================================================================
--- NB HUB v3.1  (Delta / มือถือ / PC)
+-- LORDSTING v3.1  (Delta / มือถือ / PC)
 -- ESP • Aim Lock + Skill Snap • Hitbox Expander • Whitelist
 -- =====================================================================
 local Players = game:GetService("Players")
@@ -82,7 +82,7 @@ local function isEnemy(plr)
 end
 
 local folder = Instance.new("Folder")
-folder.Name = "NB_Folder"
+folder.Name = "LS_Folder"
 folder.Parent = PARENT
 
 -- =====================================================================
@@ -441,7 +441,7 @@ local function updateTarget()
 		return locked
 	end
 	locked = best
-	if not locked and S.skillSnap and (S.always or tick() < skillUntil) then
+	if not locked and S.skillSnap and tick() < skillUntil then
 		locked = findTarget(false) -- ตอนกดสกิล: ไม่มีในวงก็เอาคนใกล้สุด
 	end
 	return locked
@@ -491,7 +491,7 @@ if hookmetamethod and newcclosure then
 end
 
 local fovCircle
-local RS_NAME = "NB_AimLock"
+local RS_NAME = "LS_AimLock"
 pcall(function() RunService:UnbindFromRenderStep(RS_NAME) end)
 RunService:BindToRenderStep(RS_NAME, Enum.RenderPriority.Camera.Value + 1, function(dt)
 	local cam = workspace.CurrentCamera
@@ -571,7 +571,7 @@ bind(Players.PlayerAdded:Connect(checkFriend))
 bind(Players.PlayerRemoving:Connect(function(p) if locked == p then locked = nil end end))
 
 -- =====================================================================
--- NB HUB  UI v3  (น้ำเงิน-ชมพู)  ไม่ใช้รูป/CanvasGroup -> เสถียรบนมือถือ
+-- LORDSTING  UI v3  (น้ำเงิน-ชมพู)  ไม่ใช้รูป/CanvasGroup -> เสถียรบนมือถือ
 -- =====================================================================
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
@@ -633,7 +633,7 @@ do
 	S.uiScale = math.floor(math.clamp(math.min(v.X / 640, v.Y / 430), 0.6, 1.1) * 20 + 0.5) / 20
 end
 
-local gui = new("ScreenGui", {Name = "NB_UI", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 999,
+local gui = new("ScreenGui", {Name = "LS_UI", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 999,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling}, PARENT)
 
 -- ---------- FOV circle ----------
@@ -708,8 +708,8 @@ new("Frame", {Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 1, 1, 0), Ba
 local logo = new("Frame", {Position = UDim2.fromOffset(16, 16), Size = UDim2.fromOffset(36, 36), BackgroundColor3 = T.white}, side)
 round(logo, 10)
 local logoGrad = gradient(logo, 45)
-text(logo, "NB", 15, T.white, F_B, Enum.TextXAlignment.Center, {Size = UDim2.fromScale(1, 1)})
-local brand = text(side, "NB HUB", 17, T.white, F_B, nil, {Position = UDim2.fromOffset(60, 16), Size = UDim2.fromOffset(100, 20)})
+text(logo, "LS", 15, T.white, F_B, Enum.TextXAlignment.Center, {Size = UDim2.fromScale(1, 1)})
+local brand = text(side, "LORDSTING", 14, T.white, F_B, nil, {Position = UDim2.fromOffset(60, 16), Size = UDim2.fromOffset(104, 20)})
 local brandGrad = gradient(brand, 0)
 text(side, "v3.1  •  Premium", 11, T.sub, F_R, nil, {Position = UDim2.fromOffset(60, 36), Size = UDim2.fromOffset(100, 14)})
 
@@ -1154,11 +1154,11 @@ Button(pSET, "บันทึกการตั้งค่า", "เก็บ�
 	local d = {S = {}, WL = {}}
 	for k in pairs(controls) do d.S[k] = S[k] end
 	for id in pairs(WL) do table.insert(d.WL, id) end
-	local ok = pcall(function() writefile("NB_config.json", HttpService:JSONEncode(d)) end)
+	local ok = pcall(function() writefile("LS_config.json", HttpService:JSONEncode(d)) end)
 	notify("Config", ok and "บันทึกสำเร็จ" or "executor ไม่รองรับ writefile", ok)
 end)
-Button(pSET, "โหลดการตั้งค่า", "อ่านจาก NB_config.json", function()
-	local ok, d = pcall(function() return HttpService:JSONDecode(readfile("NB_config.json")) end)
+Button(pSET, "โหลดการตั้งค่า", "อ่านจาก LS_config.json", function()
+	local ok, d = pcall(function() return HttpService:JSONDecode(readfile("LS_config.json")) end)
 	if not ok or type(d) ~= "table" then notify("Config", "ไม่พบไฟล์ที่บันทึก", false) return end
 	for k, v in pairs(d.S or {}) do if controls[k] then pcall(controls[k], v) end end
 	for k in pairs(WL) do WL[k] = nil end
@@ -1181,7 +1181,7 @@ local fabRing = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UD
 round(fabRing, 30)
 local ringStroke = stroke(fabRing, T.white, 2, 0.3)
 local ringGrad = gradient(ringStroke, 0)
-local fabBtn = new("TextButton", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = T.white, Text = "NB", TextColor3 = T.white,
+local fabBtn = new("TextButton", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = T.white, Text = "LS", TextColor3 = T.white,
 	Font = F_B, TextSize = 17, AutoButtonColor = false}, fab)
 round(fabBtn, 25)
 local fabGrad = gradient(fabBtn, 45)
@@ -1224,7 +1224,7 @@ end
 
 selectTab("esp")
 setOpen(true)
-notify("NB HUB", "โหลดสำเร็จ  •  ยินดีต้อนรับ " .. LP.DisplayName)
+notify("LORDSTING", "โหลดสำเร็จ  •  ยินดีต้อนรับ " .. LP.DisplayName)
 
 env.__MENU_CLEAN = function()
 	pcall(function() RunService:UnbindFromRenderStep(RS_NAME) end)
