@@ -628,6 +628,7 @@ local function isMove(i)
 end
 
 local controls = {}
+local onSet = {}   -- [key] = fn(v) อัปเดตปุ่มด่วนด้านซ้าย
 do
 	local v = workspace.CurrentCamera.ViewportSize
 	S.uiScale = math.floor(math.clamp(math.min(v.X / 640, v.Y / 430), 0.6, 1.1) * 20 + 0.5) / 20
@@ -765,7 +766,9 @@ local function draggable(handle, target, onClick)
 			local d = i.Position - ds
 			if d.Magnitude > 6 then moved = true end
 			if moved then
-				target.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
+				local us = target:FindFirstChildOfClass("UIScale")
+				local k = us and us.Scale or 1
+				target.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X / k, sp.Y.Scale, sp.Y.Offset + d.Y / k)
 			end
 		end
 	end))
@@ -890,6 +893,7 @@ local function Toggle(page, title, desc, key, cb)
 		track.BackgroundColor3 = v and T.white or T.off
 		tw(knob, 0.3, {Position = v and UDim2.new(0, 21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)}, Enum.EasingStyle.Back)
 		tw(st, 0.25, {Color = v and T.pink or T.stroke, Transparency = v and 0.55 or 0})
+		if onSet[key] then onSet[key](v) end
 		if cb and not silent then cb(v) end
 	end
 	set(S[key], true)
@@ -1173,7 +1177,12 @@ Button(pSET, "ปิดสคริปต์", "ยกเลิกทุกฟ�
 -- =====================================================================
 -- Floating button
 -- =====================================================================
-local fab = new("Frame", {Size = UDim2.fromOffset(50, 50), Position = UDim2.new(0, 16, 0.32, 0), BackgroundTransparency = 1}, gui)
+-- แถบซ้าย: ปุ่ม LS (เปิดเมนู) + ปุ่มเปิด/ปิดฟังก์ชันด่วน
+local bar = new("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 10, 0.5, 0), Size = UDim2.fromOffset(56, 0),
+	AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, gui)
+new("UIListLayout", {Padding = UDim.new(0, 8), HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder}, bar)
+local barScale = new("UIScale", {Scale = math.clamp(workspace.CurrentCamera.ViewportSize.Y / 520, 0.68, 1)}, bar)
+local fab = new("Frame", {Size = UDim2.fromOffset(50, 50), BackgroundTransparency = 1, LayoutOrder = 1}, bar)
 local fabShadow = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 3), Size = UDim2.new(1, 8, 1, 8),
 	BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.7}, fab)
 round(fabShadow, 30)
@@ -1185,11 +1194,92 @@ local fabBtn = new("TextButton", {Size = UDim2.fromScale(1, 1), BackgroundColor3
 	Font = F_B, TextSize = 17, AutoButtonColor = false}, fab)
 round(fabBtn, 25)
 local fabGrad = gradient(fabBtn, 45)
-draggable(fabBtn, fab, function()
+draggable(fabBtn, bar, function()
 	tw(fabBtn, 0.08, {Size = UDim2.fromScale(0.86, 0.86), Position = UDim2.fromScale(0.07, 0.07)}).Completed:Connect(function()
 		tw(fabBtn, 0.3, {Size = UDim2.fromScale(1, 1), Position = UDim2.fromScale(0, 0)}, Enum.EasingStyle.Back)
 	end)
 	setOpen(not isOpen)
+end)
+
+-- ---------- ปุ่มด่วน (สวิตช์ฟังก์ชันทันทีโดยไม่ต้องเปิดเมนู) ----------
+local qp = new("Frame", {Size = UDim2.fromOffset(52, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = T.bg,
+	BackgroundTransparency = 0.12, LayoutOrder = 3}, bar)
+round(qp, 14)
+gradient(stroke(qp, T.white, 1.4, 0.2), 90)
+pad(qp, 5, 5, 6, 6)
+new("UIListLayout", {Padding = UDim.new(0, 5), HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder}, qp)
+draggable(qp, bar)
+
+local MASTER = {"esp", "aim", "skillSnap", "hitbox", "speed"}
+local DEFAULT_ON = {esp = true, aim = true, skillSnap = true, hitbox = true, speed = true}
+local lastOn = nil
+local function anyOn()
+	for _, k in ipairs(MASTER) do if S[k] then return true end end
+	return false
+end
+
+local function quickBtn(label, h, order)
+	local b = new("TextButton", {Size = UDim2.fromOffset(42, h), BackgroundColor3 = T.el, Text = label, TextColor3 = T.sub,
+		Font = F_B, TextSize = 11, AutoButtonColor = false, LayoutOrder = order}, qp)
+	round(b, 10)
+	local bs = stroke(b, T.stroke, 1, 0)
+	local bg = gradient(b, 45)
+	bg.Enabled = false
+	local function paint(v)
+		bg.Enabled = v
+		b.BackgroundColor3 = v and T.white or T.el
+		tw(b, 0.2, {TextColor3 = v and T.white or T.sub})
+		tw(bs, 0.2, {Transparency = v and 1 or 0})
+	end
+	b.MouseButton1Down:Connect(function() tw(b, 0.08, {Size = UDim2.fromOffset(38, h - 4)}) end)
+	b.MouseButton1Up:Connect(function() tw(b, 0.25, {Size = UDim2.fromOffset(42, h)}, Enum.EasingStyle.Back) end)
+	b.MouseLeave:Connect(function() tw(b, 0.2, {Size = UDim2.fromOffset(42, h)}) end)
+	return b, paint
+end
+
+-- ปุ่ม 1: AIM
+local aimB, aimPaint = quickBtn("AIM", 44, 1)
+onSet.aim = function(v)
+	aimPaint(v)
+end
+aimPaint(S.aim)
+aimB.MouseButton1Click:Connect(function() controls.aim(not S.aim) end)
+
+-- ปุ่ม 2: เปิด/ปิดทุกฟังก์ชันพร้อมกัน (ESP, AIM, SKILL, HITBOX, SPEED)
+local allB, allPaint = quickBtn("ALL", 44, 2)
+local function refreshAll() allPaint(anyOn()) end
+for _, k in ipairs(MASTER) do
+	local prev = onSet[k]
+	onSet[k] = function(v)
+		if prev then prev(v) end
+		refreshAll()
+	end
+end
+refreshAll()
+allB.MouseButton1Click:Connect(function()
+	if anyOn() then
+		lastOn = {}
+		for _, k in ipairs(MASTER) do
+			lastOn[k] = S[k]
+			if S[k] then controls[k](false) end
+		end
+		notify("LORDSTING", "ปิดทุกฟังก์ชันแล้ว")
+	else
+		for _, k in ipairs(MASTER) do
+			if (lastOn or DEFAULT_ON)[k] then controls[k](true) end
+		end
+		notify("LORDSTING", "เปิดฟังก์ชันที่ใช้ล่าสุดแล้ว")
+	end
+end)
+
+-- ปุ่มพับ/กางแถบด่วน
+local fold = new("TextButton", {Size = UDim2.fromOffset(34, 18), BackgroundColor3 = T.el, Text = "▴", TextColor3 = T.sub,
+	Font = F_B, TextSize = 12, AutoButtonColor = false, LayoutOrder = 2}, bar)
+round(fold, 9)
+stroke(fold, T.stroke, 1, 0)
+fold.MouseButton1Click:Connect(function()
+	qp.Visible = not qp.Visible
+	fold.Text = qp.Visible and "▴" or "▾"
 end)
 
 closeBtn.MouseButton1Click:Connect(function() if env.__MENU_CLEAN then env.__MENU_CLEAN() end end)
